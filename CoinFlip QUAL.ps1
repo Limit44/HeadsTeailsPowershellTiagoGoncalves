@@ -19,6 +19,7 @@ $luckyCharms = 0
 $nextFlipGuaranteedHead = $false
 $charmCost = 25
 $headUpgradePrices = @(10, 50, 100, 500, 2000)
+$headUpgradeGains = @(0.05, 0.15, 0.15, 0.15, 0.15)
 $headUpgradeLevel = 0
 $payoutUpgradePrices = @(10, 50, 100, 500, 2000)
 $payoutUpgradeLevel = 0
@@ -39,7 +40,7 @@ $achievements = @(
 $upgrades = @(
     [pscustomobject]@{
         Id = "1"
-        Name = "Lucky Coin (+5% Heads chance, up to 100%)"
+        Name = "Lucky Coin (first +5%, then +15% x4, up to 100%)"
         Cost = {
             if ($script:headUpgradeLevel -ge $script:headUpgradePrices.Count) {
                 return $null
@@ -52,16 +53,18 @@ $upgrades = @(
                 return $false
             }
 
-            if ($script:headChance -ge $script:maxHeadChance) {
+            $plannedGain = $script:headUpgradeGains[$script:headUpgradeLevel]
+            $actualGain = [Math]::Min($plannedGain, $script:maxHeadChance - $script:headChance)
+
+            if ($actualGain -le 0) {
                 Write-Host "Your coin already hits Heads every time. No further upgrade possible." -ForegroundColor Yellow
                 return $false
             }
 
-            $increase = [Math]::Min(0.05, $script:maxHeadChance - $script:headChance)
-            $script:headChance += $increase
+            $script:headChance += $actualGain
             $script:headUpgradeLevel++
 
-            if ($script:headChance -ge $script:maxHeadChance) {
+            if ($script:headUpgradeLevel -ge $script:headUpgradePrices.Count -or $script:headChance -ge $script:maxHeadChance) {
                 $script:headChance = $script:maxHeadChance
                 $script:headUpgradeLevel = $script:headUpgradePrices.Count
             }
@@ -98,11 +101,11 @@ $upgrades = @(
             return $script:charmCost
         }
         Apply = {
+            # Shop performs the actual deduction; this guard prevents direct use when short on funds.
             if ($script:money -lt $script:charmCost) {
                 Write-Host ("Not enough dollars. Need ${0} more to buy a Lucky Charm." -f ($script:charmCost - $script:money)) -ForegroundColor Yellow
                 return $false
             }
-            $script:money -= $script:charmCost
             $script:luckyCharms++
             Write-Host ("Bought a Lucky Charm. You now have {0}. Use 'Charm' to force your next flip to Heads." -f $script:luckyCharms) -ForegroundColor Green
             if ($script:luckyCharms -ge 3) {
@@ -120,7 +123,7 @@ function Show-Menu {
     Write-Host "Get 10 Heads in a row to win!"
     Write-Host ("Lives remaining: {0}" -f $script:lives) -ForegroundColor DarkCyan
     Write-Host ("Tail streak toward losing a life: {0}/{1}" -f $script:tailStreak, $script:tailStreakLossThreshold) -ForegroundColor DarkYellow
-    Write-Host ("You currently have ${0} dollars total." -f $script:money) -ForegroundColor Cyan
+    Write-Host ("You currently have $money dollars total." -f $script:money) -ForegroundColor Cyan
     Write-Host ("Lucky Charms: {0} (use with 'Charm' to force next flip = Heads; buy in Shop)." -f $script:luckyCharms) -ForegroundColor Magenta
     Write-Host ""
     Write-Host "Commands:"
@@ -129,7 +132,6 @@ function Show-Menu {
     Write-Host "  Flip 75x   - flip 75 times"
     Write-Host "  Flip 100x  - flip 100 times"
     Write-Host "  Flip 200x  - flip 200 times"
-    Write-Host "  All-In     - risky wager that doubles or loses your stake"
     Write-Host ("  Charm      - spend a Lucky Charm to force your next flip to Heads (Cost to buy in Shop: $charmCost)" -f $script:charmCost)
     Write-Host "  Stats      - view session stats and achievements"
     Write-Host "  Shop      - open the upgrade shop"
@@ -259,6 +261,31 @@ function Load-Game {
     }
 }
 
+function Show-StatsAndAchievements {
+    param(
+        [string]$Title = "=== STATS ===",
+        [switch]$IncludeBalance
+    )
+
+    Write-Host ""
+    Write-Host $Title -ForegroundColor Cyan
+    Write-Host ("Total flips: {0} (Heads: {1}, Tails: {2})" -f $script:totalFlips, $script:totalHeads, $script:totalTails)
+    Write-Host ("Longest head streak: {0}" -f $script:longestHeadStreak)
+    Write-Host ("Longest tail streak: {0}" -f $script:longestTailStreak)
+    Write-Host ("Total dollars earned (not counting spends): ${0}" -f $script:totalDollarsEarned)
+    Write-Host ("Lucky Charms owned: {0}" -f $script:luckyCharms)
+    if ($IncludeBalance) {
+        Write-Host ("Final balance: ${0}" -f $script:money) -ForegroundColor Cyan
+    }
+    Write-Host ""
+    Write-Host "=== ACHIEVEMENTS ===" -ForegroundColor Cyan
+    foreach ($a in $script:achievements) {
+        $status = if ($a.Achieved) { "[Unlocked]" } else { "[Locked]" }
+        $color = if ($a.Achieved) { "Green" } else { "DarkGray" }
+        Write-Host ("{0} {1}" -f $status, $a.Name) -ForegroundColor $color
+    }
+}
+
 function Open-Shop {
     param(
         [ref]$money
@@ -279,7 +306,12 @@ function Open-Shop {
 
             switch ($upgrade.Id) {
                 "1" {
-                    $futurePrices = $script:headUpgradePrices[$script:headUpgradeLevel..($script:headUpgradePrices.Count - 1)]
+                    if ($script:headUpgradeLevel -lt $script:headUpgradePrices.Count) {
+                        $futurePrices = $script:headUpgradePrices[$script:headUpgradeLevel..($script:headUpgradePrices.Count - 1)]
+                    }
+                    else {
+                        $futurePrices = @()
+                    }
                 }
                 "2" {
                     $futurePrices = $script:payoutUpgradePrices[$script:payoutUpgradeLevel..($script:payoutUpgradePrices.Count - 1)]
@@ -362,20 +394,7 @@ while ($true) {
         continue
     }
     elseif ($input.ToLower() -eq "stats") {
-        Write-Host ""
-        Write-Host "=== STATS ===" -ForegroundColor Cyan
-        Write-Host ("Total flips: {0} (Heads: {1}, Tails: {2})" -f $totalFlips, $totalHeads, $totalTails)
-        Write-Host ("Longest head streak: {0}" -f $longestHeadStreak)
-        Write-Host ("Longest tail streak: {0}" -f $longestTailStreak)
-        Write-Host ("Total dollars earned (not counting spends): ${0}" -f $totalDollarsEarned)
-        Write-Host ("Lucky Charms owned: {0}" -f $luckyCharms)
-        Write-Host ""
-        Write-Host "=== ACHIEVEMENTS ===" -ForegroundColor Cyan
-        foreach ($a in $achievements) {
-            $status = if ($a.Achieved) { "[Unlocked]" } else { "[Locked]" }
-            $color = if ($a.Achieved) { "Green" } else { "DarkGray" }
-            Write-Host ("{0} {1}" -f $status, $a.Name) -ForegroundColor $color
-        }
+        Show-StatsAndAchievements
         Show-Menu
         continue
     }
@@ -398,45 +417,8 @@ while ($true) {
         "flip 75x" { $times = 75 }
         "flip 100x" { $times = 100 }
         "flip 200x" { $times = 200 }
-        "all-in" {
-            if ($money -lt 5) {
-                Write-Host "Need at least $5 to go all-in." -ForegroundColor Yellow
-                continue
-            }
-            $stake = [Math]::Max(5, [Math]::Floor($money * 0.5))
-            $money -= $stake
-            $chance = $random.NextDouble()
-            if ($chance -lt 0.5) {
-                $winnings = $stake * 2
-                $money += $winnings
-                $totalDollarsEarned += $winnings
-                Write-Host ("ALL-IN WIN! You doubled your ${0} stake to ${1}." -f $stake, $winnings) -ForegroundColor Green
-            }
-            else {
-                $tailStreak++
-                $totalTails++
-                $totalFlips++
-                $longestTailStreak = [Math]::Max($longestTailStreak, $tailStreak)
-                Write-Host ("ALL-IN LOSS! You lost your ${0} stake. Tail streak is now {1}/{2}." -f $stake, $tailStreak, $tailStreakLossThreshold) -ForegroundColor Red
-                if ($tailStreak -ge $tailStreakLossThreshold) {
-                    $lives--
-                    Show-LossJoke
-                    $tailStreak = 0
-                    if ($lives -gt 0) {
-                        Write-Host ("You lost a life! Lives remaining: {0}" -f $lives) -ForegroundColor DarkYellow
-                    }
-                    else {
-                        Write-Host "You lost your last life. Game over!" -ForegroundColor Red
-                        Write-Host "Final balance: $($money)" -ForegroundColor Cyan
-                        return
-                    }
-                }
-            }
-            Show-Menu
-            continue
-        }
         default {
-            Write-Host "Invalid command. Try Flip (20x/50x/75x/100x/200x), All-In, Charm, Stats, Shop, Save, or Load." -ForegroundColor Yellow
+            Show-Menu
             continue
         }
     }
@@ -475,7 +457,7 @@ while ($true) {
                 }
                 else {
                     Write-Host "You lost your last life. Game over!" -ForegroundColor Red
-                    Write-Host "Final balance: $($money)" -ForegroundColor Cyan
+                    Show-StatsAndAchievements -Title "=== FINAL STATS ===" -IncludeBalance
                     return
                 }
             }
@@ -486,13 +468,13 @@ while ($true) {
 
         if ($streak -ge $targetStreak) {
             Write-Host ""
-            $dollarsPerHead *= 2
             $wonAtBaseOdds = ($headChance -eq 0.2 -and $dollarsPerHead -eq 2)
-            Write-Host ("Congratulations! You hit {0} Heads in a row! Your reward per Head is now ${1}!" -f $targetStreak, $dollarsPerHead) -ForegroundColor Yellow
-            $streak = 0
+            Write-Host ("Congratulations! You hit 10x Heads in a row! You win!") -ForegroundColor Yellow
             if ($wonAtBaseOdds) {
                 ($achievements | Where-Object { $_.Id -eq "A2" }).Achieved = $true
             }
+            Show-StatsAndAchievements -Title "=== FINAL STATS ===" -IncludeBalance
+            return
         }
 
         $longestHeadStreak = [Math]::Max($longestHeadStreak, $streak)
